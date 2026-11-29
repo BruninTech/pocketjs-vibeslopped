@@ -428,6 +428,32 @@ limited to 128 KiB and 4,096 points. Remove it before measuring manual input.
 Replay exercises the guest input path; it does not measure physical touch
 delivery through Qt.
 
+## HDMI / TV-out
+
+When a second screen is present, the host creates a second `PocketJsRuntime`
+as a child of `QDesktopWidget::screen(1)`, which turns off Symbian's clone
+mode for that output. The phone instance owns the 30 Hz timer and calls the
+TV instance's `tick()` after its own frame, so both run on one thread inside
+one `RunL()`-equivalent callback. A slow frame on either screen stalls both.
+
+- **Screen detection** polls `QDesktopWidget::numScreens()` once per second.
+  A count above one creates the TV instance and a count of one deletes it,
+  so plugging and unplugging the cable needs no restart.
+- **The TV instance is a separate guest.** It boots its own QuickJS realm and
+  core from the same embedded `app.js` and `app.pak`, so its application state
+  is independent of the phone's. `globalThis.__pocketScreen` is `0` on the
+  phone and `1` on the TV.
+- **The TV logical viewport is fixed at `640x360`.** The core rejects
+  viewports wider than 640, so the GLES backend scales that viewport into the
+  largest centered 16:9 rectangle of the HDMI surface and clears the
+  remaining area to black.
+- **The TV takes no input.** Focus stays on the phone window, and keys and
+  touch reach the phone instance only.
+- **Apps with a native extension do not get a TV instance.** The extension ABI
+  is a process-wide singleton and cannot boot twice.
+- **Builds with `--perf-trace` omit TV-out**, which keeps traces comparable.
+  Pass `POCKETJS_TV_OUT=0` to qmake to omit it from any build.
+
 ## Physical acceptance
 
 For physical acceptance, launch the app in landscape, change some visible

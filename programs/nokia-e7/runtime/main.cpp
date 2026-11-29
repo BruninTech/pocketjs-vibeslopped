@@ -3,6 +3,7 @@
 #error "POCKETJS_HOST_ABI must match POCKET_BINDING_GENERATION"
 #endif
 #include <QApplication>
+#include <QDesktopWidget>
 #include <QBasicTimer>
 #include <QByteArray>
 #include <QEvent>
@@ -71,6 +72,18 @@ const int kMaximumViewportExtent = 640;
 const int kAnalogCenter = 0x8080;
 const int kMaximumTouches = 8;
 const int kCoreTicksPerFrame = 60 / POCKETJS_FRAME_RATE;
+#if defined(POCKETJS_TV_OUT) && !defined(POCKETJS_PERF_TRACE)
+#define POCKETJS_TV_OUT_ACTIVE 1
+#else
+#define POCKETJS_TV_OUT_ACTIVE 0
+#endif
+// The TV surface always runs the app at the E7's landscape viewport, which
+// every E7-compatible app already admits, and the GLES backend scales that
+// logical viewport into the (letterboxed) HDMI surface.
+const int kTvLogicalWidth = 640;
+const int kTvLogicalHeight = 360;
+// Poll the screen count about once a second instead of relying on a signal.
+const int kTvPollFrames = POCKETJS_FRAME_RATE;
 
 #ifdef POCKETJS_PERF_TRACE
 QElapsedTimer perfGlClock;
@@ -205,8 +218,13 @@ uint32_t nativeKeyForKey(int key)
 class PocketJsRuntime : public QGLWidget
 {
 public:
-    PocketJsRuntime();
+    // role 0 is the phone window; role 1 is the HDMI/TV-out surface, which
+    // is parented to the second QDesktopWidget screen and driven by the phone
+    // instance's timer.
+    explicit PocketJsRuntime(int role = 0, QWidget *parent = 0);
     ~PocketJsRuntime();
+    void tick();
+    bool hasFailed() const { return failed_; }
 
 protected:
     bool event(QEvent *event);
@@ -230,6 +248,8 @@ private:
     QString takeException(JSContext *context);
     void clearInput();
     void fail(const QString &message);
+    void updateTvOut();
+    QRect presentationRect() const;
     void queueViewport(const QSize &viewport);
     void runFrame();
     void updateTouches(QTouchEvent *event);
@@ -276,6 +296,9 @@ private:
     void finishPerfTrace();
 #endif
     QBasicTimer timer_;
+    int role_;
+    PocketJsRuntime *tv_;
+    int tvPollCountdown_;
     const PocketNativeExtensionV1 *extension_;
     QLabel *errorLabel_;
     QVector<uint32_t> touches_;
@@ -292,13 +315,16 @@ private:
     bool glInitialized_;
 };
 
-PocketJsRuntime::PocketJsRuntime()
-    : QGLWidget(pocketJsGlFormat()),
+PocketJsRuntime::PocketJsRuntime(int role, QWidget *parent)
+    : QGLWidget(pocketJsGlFormat(), parent),
       program_(0), guest_(0), frameNativeKeys_(0), resizingGuest_(false), destroyingGuest_(false),
       runtime_(0),
       context_(0),
       global_(JS_UNDEFINED),
       resizeViewport_(JS_UNDEFINED),
+      role_(role),
+      tv_(0),
+      tvPollCountdown_(0),
       extension_(0),
       errorLabel_(new QLabel(this)),
       pendingViewportSize_(
@@ -371,13 +397,16 @@ PocketJsRuntime::PocketJsRuntime()
     // The build's one orientation decision (tools/symbian-profile.ts): the
     // application's viewport range, or the --orientation build option. Every
     // other app follows the phone.
-    if (POCKETJS_ORIENTATION_LOCK == 1) setAttribute(Qt::WA_LockPortraitOrientation, true);
+    if (role_ != 0) { /* TV-out: fixed landscape surface, no orientation */ }
+    else if (POCKETJS_ORIENTATION_LOCK == 1) setAttribute(Qt::WA_LockPortraitOrientation, true);
     else if (POCKETJS_ORIENTATION_LOCK == 2) setAttribute(Qt::WA_LockLandscapeOrientation, true);
     else setAttribute(Qt::WA_AutoOrientation, true);
     // This surface is a controller, not a Qt text editor. Do not advertise
     // input-method capabilities; controller identity comes from nativeScanCode.
     setAttribute(Qt::WA_InputMethodEnabled, false);
-    setFocusPolicy(Qt::StrongFocus);
+    setFocusPolicy(role_ == 0 ? Qt::StrongFocus : Qt::NoFocus);
+    // The TV must never steal focus or input from the phone window.
+    if (role_ != 0) setAttribute(Qt::WA_ShowWithoutActivating, true);
 
     errorLabel_->setAlignment(Qt::AlignCenter);
     errorLabel_->setWordWrap(true);
@@ -396,12 +425,14 @@ PocketJsRuntime::PocketJsRuntime()
     // The first timer event therefore observes the native fullscreen extent
     // instead of QWidget's pre-show default geometry.
     const int interval = qMax(1, 1000 / POCKETJS_FRAME_RATE);
-    timer_.start(interval, this);
+    if (role_ == 0) timer_.start(interval, this);
 }
 
 PocketJsRuntime::~PocketJsRuntime()
 {
     timer_.stop();
+    delete tv_;
+    tv_ = 0;
     destroyGuest();
     glInitialized_ = false;
 }
@@ -457,6 +488,21 @@ bool PocketJsRuntime::loadResource(
     }
     *bytes = file.readAll();
     return true;
+}
+
+QRect PocketJsRuntime::presentationRect() const
+{
+    if (role_ == 0) return rect();
+    // Fit the logical 16:9 viewport inside the TV surface, centered.
+    const int w = width(), h = height();
+    if (w <= 0 || h <= 0) return QRect();
+    int fitW = w;
+    int fitH = w * kTvLogicalHeight / kTvLogicalWidth;
+    if (fitH > h) {
+        fitH = h;
+        fitW = h * kTvLogicalWidth / kTvLogicalHeight;
+    }
+    return QRect((w - fitW) / 2, (h - fitH) / 2, fitW, fitH);
 }
 
 bool PocketJsRuntime::validViewport(const QSize &viewport) const
@@ -537,6 +583,10 @@ int32_t PocketJsRuntime::initializeGuest(void *opaque, pocket_runtime *handle, c
     if (pocket_guest_quickjs_vtable()->initialize(self->guest_, handle, environment) != POCKET_STATUS_OK) return POCKET_STATUS_FAILED;
     if (JS_SetPropertyStr(self->context_, self->global_, "__simHz",
             JS_NewInt32(self->context_, POCKETJS_FRAME_RATE)) < 0) return POCKET_STATUS_FAILED;
+    // 0 = phone display, 1 = TV-out. Apps may branch on this to draw a
+    // presentation layout on the TV.
+    if (JS_SetPropertyStr(self->context_, self->global_, "__pocketScreen",
+            JS_NewInt32(self->context_, self->role_)) < 0) return POCKET_STATUS_FAILED;
     self->extension_ = pocketJsNativeExtension();
     if (self->extension_ != 0 && (self->extension_->boot == 0 ||
         self->extension_->boot(self->context_, environment->pak, environment->pak_length,
@@ -662,7 +712,8 @@ void PocketJsRuntime::fail(const QString &message)
     failed_ = true;
     timer_.stop();
     errorLabel_->setText(
-        QString("PocketJS E7 runtime stopped\n\n%1").arg(message)
+        QString(role_ == 0 ? "PocketJS E7 runtime stopped\n\n%1"
+                           : "PocketJS TV-out stopped\n\n%1").arg(message)
     );
     errorLabel_->setGeometry(rect());
     errorLabel_->show();
@@ -1084,7 +1135,13 @@ void PocketJsRuntime::paintGL()
         glClear(GL_COLOR_BUFFER_BIT);
         return;
     }
-    const QRect target = rect();
+    const QRect target = presentationRect();
+    if (role_ != 0) {
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(0, 0, width(), height());
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
     bool nativeRendered = false;
     if (extension_ != 0 && extension_->render != 0) {
         if (extension_->render(
@@ -1120,36 +1177,82 @@ void PocketJsRuntime::paintGL()
 
 void PocketJsRuntime::resizeEvent(QResizeEvent *event)
 {
-    queueViewport(event->size());
+    if (role_ == 0) queueViewport(event->size());
     errorLabel_->setGeometry(rect());
     QGLWidget::resizeEvent(event);
+}
+
+void PocketJsRuntime::tick()
+{
+    if (failed_) return;
+
+    // QResizeEvent is authoritative; polling size() is a cheap fallback
+    // for Belle variants that coalesce a native layout notification.
+    // The TV surface keeps a fixed logical viewport instead.
+    if (role_ == 0) queueViewport(size());
+
+    if (!initialized_) {
+        if (role_ == 0) {
+            if (!isVisible() || !isFullScreen() || !validViewport(size())) {
+                return;
+            }
+        } else if (!isVisible() || size().isEmpty()) {
+            return;
+        }
+        if (!isValid()) {
+            fail("PocketJS could not obtain a valid OpenGL ES 2 context.");
+            return;
+        }
+        if (!initialize(role_ == 0 ? size()
+                                   : QSize(kTvLogicalWidth, kTvLogicalHeight))) return;
+    } else if (!isValid()) {
+        fail("PocketJS lost its OpenGL ES 2 context.");
+        return;
+    }
+
+    if (!applyPendingViewport()) return;
+    runFrame();
+}
+
+void PocketJsRuntime::updateTvOut()
+{
+#if POCKETJS_TV_OUT_ACTIVE
+    if (role_ != 0) return;
+    // A native extension (for example OpenStrike's 3D core) is a process-wide
+    // singleton; a second guest must not boot it twice.
+    if (pocketJsNativeExtension() != 0) return;
+    QDesktopWidget *desktop = QApplication::desktop();
+    const bool present = desktop != 0 && desktop->numScreens() > 1;
+    if (present && tv_ == 0) {
+        QWidget *screen = desktop->screen(1);
+        if (screen == 0) return;
+        tv_ = new PocketJsRuntime(1, screen);
+        tv_->showFullScreen();
+        // Return the phone's context to its own surface.
+        if (glInitialized_ && isValid()) makeCurrent();
+    } else if (!present && tv_ != 0) {
+        delete tv_;
+        tv_ = 0;
+        if (glInitialized_ && isValid()) makeCurrent();
+    } else if (tv_ != 0 && tv_->hasFailed()) {
+        // Keep the red error page on the TV; it does not affect the phone.
+    }
+#endif
 }
 
 void PocketJsRuntime::timerEvent(QTimerEvent *event)
 {
     if (event->timerId() == timer_.timerId()) {
-        if (failed_) return;
-
-        // QResizeEvent is authoritative; polling size() is a cheap fallback
-        // for Belle variants that coalesce a native layout notification.
-        queueViewport(size());
-
-        if (!initialized_) {
-            if (!isVisible() || !isFullScreen() || !validViewport(size())) {
-                return;
+        tick();
+#if POCKETJS_TV_OUT_ACTIVE
+        if (role_ == 0 && initialized_ && !failed_) {
+            if (--tvPollCountdown_ <= 0) {
+                tvPollCountdown_ = kTvPollFrames;
+                updateTvOut();
             }
-            if (!isValid()) {
-                fail("PocketJS could not obtain a valid OpenGL ES 2 context.");
-                return;
-            }
-            if (!initialize(size())) return;
-        } else if (!isValid()) {
-            fail("PocketJS lost its OpenGL ES 2 context.");
-            return;
+            if (tv_ != 0) tv_->tick();
         }
-
-        if (!applyPendingViewport()) return;
-        runFrame();
+#endif
         return;
     }
     QGLWidget::timerEvent(event);
