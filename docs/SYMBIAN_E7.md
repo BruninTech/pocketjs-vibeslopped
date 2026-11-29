@@ -443,10 +443,13 @@ one `RunL()`-equivalent callback. A slow frame on either screen stalls both.
   core from the same embedded `app.js` and `app.pak`, so its application state
   is independent of the phone's. `globalThis.__pocketScreen` is `0` on the
   phone and `1` on the TV.
-- **The TV logical viewport is fixed at `640x360`.** The core rejects
-  viewports wider than 640, so the GLES backend scales that viewport into the
-  largest centered 16:9 rectangle of the HDMI surface and clears the
-  remaining area to black.
+- **The TV logical viewport is `1280x720` when the app admits it, else
+  `640x360`.** The TV instance creates its program at 1280x720 first. Package
+  admission rejects that size when the app's viewport range ends below it, and
+  the instance then creates the program at 640x360. The GLES backend draws the
+  viewport into the largest centered 16:9 rectangle of the HDMI surface and
+  clears the remaining area to black. `globalThis.__pocketTvScale` is `2` in
+  the 1280x720 mode and `1` in the 640x360 mode, and is defined on the TV only.
 - **The TV takes no input.** Focus stays on the phone window, and keys and
   touch reach the phone instance only.
 - **Each guest has a one-slot channel to the other.** `__pocketSend(text)`

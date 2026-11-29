@@ -9,6 +9,6 @@ export function box(x: number, y: number, w: number, h: number, extra: Record<st
 
 /** Places a picture so its own top-left corner lands on (x, y); the transparent
  *  padding that makes the texture a power of two hangs outside that corner. */
-export function placed(art: Art, x: number, y: number) {
-  return box(x - art.dx, y - art.dy, art.w, art.h);
+export function placed(art: Art, x: number, y: number, s = 1) {
+  return box((x - art.dx) * s, (y - art.dy) * s, art.w * s, art.h * s);
 }

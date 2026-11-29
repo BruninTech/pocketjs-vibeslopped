@@ -27,5 +27,5 @@ bun tools/symbian.ts build app --bundle dist/symbian/pockettv.pkb -- \
 
 `--orientation portrait` holds the phone upright. A bundle compiled elsewhere
 carries no viewport range, and without the flag the app would rotate. The TV
-screen is not affected, because the host gives it a fixed 640x360 viewport.
+screen is not affected, because the host gives it its own viewport: 1280x720, which this app's `max: [1280, 720]` admits, with a 640x360 fallback. `Tv.tsx` lays out in 640x360 units and multiplies by `__pocketTvScale`.
 The package id derives from the app id, so PocketTV installs next to Hero.
