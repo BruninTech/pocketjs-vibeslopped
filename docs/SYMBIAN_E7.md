@@ -449,6 +449,13 @@ one `RunL()`-equivalent callback. A slow frame on either screen stalls both.
   remaining area to black.
 - **The TV takes no input.** Focus stays on the phone window, and keys and
   touch reach the phone instance only.
+- **Each guest has a one-slot channel to the other.** `__pocketSend(text)`
+  replaces the other screen's unread message (at most 1024 bytes; longer
+  strings are dropped) and `__pocketRecv()` returns this screen's unread
+  message once, then `undefined`. A new message replaces an unread older one,
+  so apps send full state snapshots. The host clears the TV's slot when it
+  creates the TV instance. `apps/pockettv` uses the channel to run the TV
+  launcher from the phone remote.
 - **Apps with a native extension do not get a TV instance.** The extension ABI
   is a process-wide singleton and cannot boot twice.
 - **Builds with `--perf-trace` omit TV-out**, which keeps traces comparable.

@@ -72,6 +72,39 @@ const int kMaximumViewportExtent = 640;
 const int kAnalogCenter = 0x8080;
 const int kMaximumTouches = 8;
 const int kCoreTicksPerFrame = 60 / POCKETJS_FRAME_RATE;
+
+// ---- phone <-> TV message channel ------------------------------------------
+// The phone and TV instances live in one process. Each role owns a one-slot
+// inbox that holds the newest string sent by the other role. Apps send full
+// state snapshots, so a newer message replaces an unread older one and a TV
+// instance that appears late reads the latest state at once.
+const int kLinkMaxBytes = 1024;
+QByteArray gLinkInbox[2];
+bool gLinkFresh[2] = { false, false };
+
+// __pocketSend(text): deliver `text` to the other screen's inbox.
+JSValue pocketLinkSend(JSContext *context, JSValueConst, int argc, JSValueConst *argv, int role)
+{
+    if (argc < 1) return JS_UNDEFINED;
+    size_t length = 0;
+    const char *text = JS_ToCStringLen(context, &length, argv[0]);
+    if (text == 0) return JS_EXCEPTION;
+    if (length <= static_cast<size_t>(kLinkMaxBytes)) {
+        const int target = role == 0 ? 1 : 0;
+        gLinkInbox[target] = QByteArray(text, static_cast<int>(length));
+        gLinkFresh[target] = true;
+    }
+    JS_FreeCString(context, text);
+    return JS_UNDEFINED;
+}
+
+// __pocketRecv(): the unread message for this screen, or undefined.
+JSValue pocketLinkRecv(JSContext *context, JSValueConst, int, JSValueConst *, int role)
+{
+    if (!gLinkFresh[role]) return JS_UNDEFINED;
+    gLinkFresh[role] = false;
+    return JS_NewStringLen(context, gLinkInbox[role].constData(), static_cast<size_t>(gLinkInbox[role].size()));
+}
 #if defined(POCKETJS_TV_OUT) && !defined(POCKETJS_PERF_TRACE)
 #define POCKETJS_TV_OUT_ACTIVE 1
 #else
@@ -587,6 +620,13 @@ int32_t PocketJsRuntime::initializeGuest(void *opaque, pocket_runtime *handle, c
     // presentation layout on the TV.
     if (JS_SetPropertyStr(self->context_, self->global_, "__pocketScreen",
             JS_NewInt32(self->context_, self->role_)) < 0) return POCKET_STATUS_FAILED;
+    // Messages between the phone and TV instances (see gLinkInbox).
+    if (JS_SetPropertyStr(self->context_, self->global_, "__pocketSend",
+            JS_NewCFunctionMagic(self->context_, pocketLinkSend, "__pocketSend", 1,
+                JS_CFUNC_generic_magic, self->role_)) < 0) return POCKET_STATUS_FAILED;
+    if (JS_SetPropertyStr(self->context_, self->global_, "__pocketRecv",
+            JS_NewCFunctionMagic(self->context_, pocketLinkRecv, "__pocketRecv", 0,
+                JS_CFUNC_generic_magic, self->role_)) < 0) return POCKET_STATUS_FAILED;
     self->extension_ = pocketJsNativeExtension();
     if (self->extension_ != 0 && (self->extension_->boot == 0 ||
         self->extension_->boot(self->context_, environment->pak, environment->pak_length,
@@ -1226,6 +1266,7 @@ void PocketJsRuntime::updateTvOut()
     if (present && tv_ == 0) {
         QWidget *screen = desktop->screen(1);
         if (screen == 0) return;
+        gLinkFresh[1] = false;
         tv_ = new PocketJsRuntime(1, screen);
         tv_->showFullScreen();
         // Return the phone's context to its own surface.

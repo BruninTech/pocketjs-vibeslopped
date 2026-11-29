@@ -1,0 +1,44 @@
+{
+  "art/ph-back.png": {
+    "linear": true
+  },
+  "art/ph-dpad.png": {
+    "linear": true
+  },
+  "art/ph-home.png": {
+    "linear": true
+  },
+  "art/ph-logo.png": {
+    "linear": true
+  },
+  "art/ph-play.png": {
+    "linear": true
+  },
+  "art/tile-ai.png": {
+    "linear": true
+  },
+  "art/tile-appstore.png": {
+    "linear": true
+  },
+  "art/tile-mirror.png": {
+    "linear": true
+  },
+  "art/tile-pocketjs.png": {
+    "linear": true
+  },
+  "art/tile-video.png": {
+    "linear": true
+  },
+  "art/tv-power.png": {
+    "linear": true
+  },
+  "art/tv-settings.png": {
+    "linear": true
+  },
+  "art/tv-user.png": {
+    "linear": true
+  },
+  "art/tv-weather.png": {
+    "linear": true
+  }
+}

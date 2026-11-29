@@ -163,6 +163,7 @@ const SUITE: readonly Stage[] = [
       "tests/symbian-device.test.ts",
       "tests/symbian-package.test.ts",
       "tests/symbian-runtime.test.ts",
+      "tests/pockettv-model.test.ts",
       "tests/symbian-toolchain.test.ts",
       "tests/repack-worker.test.ts",
       "tests/offload-provider.test.ts",

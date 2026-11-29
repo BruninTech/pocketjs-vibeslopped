@@ -86,7 +86,7 @@ describe("experimental Nokia E7 runtime profile", () => {
     // Clear's config declares the E7 portrait range and Pocket Nexus has an
     // E7 build in apps/nexus-touch/e7; the fixed 480x272 console demos (Café
     // among them) have no E7 viewport.
-    expect(listed).toEqual(["clear-main", "hero-main", "nexus-touch-e7", "note-main"]);
+    expect(listed).toEqual(["clear-main", "hero-main", "nexus-touch-e7", "note-main", "pockettv-main"]);
     const cafe = resolveAppPlan(await appOf("apps/cafe/pocket.host.config.ts"), { target: SYMBIAN_E7_DEV_TARGET_ID }, SYMBIAN_E7_DEV_CONTRACTS);
     expect(cafe.ok).toBe(false);
   });
