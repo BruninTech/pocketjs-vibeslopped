@@ -12,7 +12,7 @@ export default defineHostConfig({
     entry: "main.tsx",
     output: "pockettv-main",
     framework: "solid",
-    viewport: { dynamic: { default: [360, 640], min: [360, 360], max: [1280, 720] } },
+    viewport: { dynamic: { default: [360, 640], min: [360, 360], max: [640, 640] } },
     features: ["text.glyphs.baked", "input.touch", "display.viewport.live"],
   },
 });

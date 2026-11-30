@@ -115,11 +115,6 @@ JSValue pocketLinkRecv(JSContext *context, JSValueConst, int, JSValueConst *, in
 // logical viewport into the (letterboxed) HDMI surface.
 const int kTvLogicalWidth = 640;
 const int kTvLogicalHeight = 360;
-// The TV instance asks for the HDMI mode's own 1280x720 first. Package
-// admission rejects it when the app's viewport range stops short of that, and
-// the instance then falls back to 640x360 (the GL backend scales it up).
-const int kTvNativeWidth = 1280;
-const int kTvNativeHeight = 720;
 // Poll the screen count about once a second instead of relying on a signal.
 const int kTvPollFrames = POCKETJS_FRAME_RATE;
 
@@ -534,13 +529,11 @@ QRect PocketJsRuntime::presentationRect() const
     // Fit the logical 16:9 viewport inside the TV surface, centered.
     const int w = width(), h = height();
     if (w <= 0 || h <= 0) return QRect();
-    const int lw = viewportSize_.isEmpty() ? kTvLogicalWidth : viewportSize_.width();
-    const int lh = viewportSize_.isEmpty() ? kTvLogicalHeight : viewportSize_.height();
     int fitW = w;
-    int fitH = w * lh / lw;
+    int fitH = w * kTvLogicalHeight / kTvLogicalWidth;
     if (fitH > h) {
         fitH = h;
-        fitW = h * lw / lh;
+        fitW = h * kTvLogicalWidth / kTvLogicalHeight;
     }
     return QRect((w - fitW) / 2, (h - fitH) / 2, fitW, fitH);
 }
@@ -549,8 +542,8 @@ bool PocketJsRuntime::validViewport(const QSize &viewport) const
 {
     return viewport.width() > 0 &&
         viewport.height() > 0 &&
-        viewport.width() <= (role_ != 0 ? kTvNativeWidth : kMaximumViewportExtent) &&
-        viewport.height() <= (role_ != 0 ? kTvNativeHeight : kMaximumViewportExtent);
+        viewport.width() <= kMaximumViewportExtent &&
+        viewport.height() <= kMaximumViewportExtent;
 }
 
 bool PocketJsRuntime::initialize(const QSize &viewport)
@@ -583,16 +576,6 @@ bool PocketJsRuntime::initialize(const QSize &viewport)
         reinterpret_cast<const uint8_t *>(appPack_.constData()), appPack_.size(),
         viewport.width(), viewport.height(), 1, POCKETJS_PHYSICS,
         pocket_profile.facts, pocket_profile.profile_hash);
-    if (program_ == 0 && role_ != 0 && viewport.width() > kTvLogicalWidth) {
-        // The app does not admit the native TV mode; use the 640x360 layout.
-        viewportSize_ = QSize(kTvLogicalWidth, kTvLogicalHeight);
-        pendingViewportSize_ = viewportSize_;
-        program_ = pocket_native_program_create_profile("symbian-e7-dev", POCKETJS_HOST_ABI,
-            reinterpret_cast<const uint8_t *>(appJavaScript_.constData()), appJavaScript_.size(),
-            reinterpret_cast<const uint8_t *>(appPack_.constData()), appPack_.size(),
-            viewportSize_.width(), viewportSize_.height(), 1, POCKETJS_PHYSICS,
-            pocket_profile.facts, pocket_profile.profile_hash);
-    }
     if (program_ == 0) {
         fail("PocketJS package admission or program allocation failed"); return false;
     }
@@ -637,9 +620,6 @@ int32_t PocketJsRuntime::initializeGuest(void *opaque, pocket_runtime *handle, c
     // presentation layout on the TV.
     if (JS_SetPropertyStr(self->context_, self->global_, "__pocketScreen",
             JS_NewInt32(self->context_, self->role_)) < 0) return POCKET_STATUS_FAILED;
-    // TV logical pixels per 640x360 unit: 2 in the native 1280x720 mode.
-    if (self->role_ != 0 && JS_SetPropertyStr(self->context_, self->global_, "__pocketTvScale",
-            JS_NewInt32(self->context_, self->viewportSize_.width() / kTvLogicalWidth)) < 0) return POCKET_STATUS_FAILED;
     // Messages between the phone and TV instances (see gLinkInbox).
     if (JS_SetPropertyStr(self->context_, self->global_, "__pocketSend",
             JS_NewCFunctionMagic(self->context_, pocketLinkSend, "__pocketSend", 1,
@@ -1264,7 +1244,7 @@ void PocketJsRuntime::tick()
             return;
         }
         if (!initialize(role_ == 0 ? size()
-                                   : QSize(kTvNativeWidth, kTvNativeHeight))) return;
+                                   : QSize(kTvLogicalWidth, kTvLogicalHeight))) return;
     } else if (!isValid()) {
         fail("PocketJS lost its OpenGL ES 2 context.");
         return;
